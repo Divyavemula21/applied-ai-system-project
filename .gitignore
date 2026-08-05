@@ -13,3 +13,6 @@ venv/
 
 # Pytest cache
 .pytest_cache/
+
+# Generated at run time (regenerate with: python -m src.evaluate)
+recommender.log

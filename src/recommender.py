@@ -1,9 +1,41 @@
 import csv
+import logging
 from typing import List, Dict, Tuple, Optional
 from dataclasses import dataclass, field
 
 # --- Scoring weights ---------------------------------------------------------
 # These control how much each attribute matters in the final score.
+
+# Execution tracking. Everything at INFO and above goes to recommender.log so
+# there is an auditable record of which guardrails ran and what they rejected;
+# the console only shows WARNING and above, to keep the ranking tables readable.
+LOG_PATH = "recommender.log"
+_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
+
+_root = logging.getLogger()
+if not _root.handlers:
+    _root.setLevel(logging.INFO)
+
+    _console = logging.StreamHandler()
+    _console.setLevel(logging.WARNING)
+    _console.setFormatter(logging.Formatter(_FORMAT))
+    _root.addHandler(_console)
+
+    try:
+        _file = logging.FileHandler(LOG_PATH, encoding="utf-8")
+        _file.setLevel(logging.INFO)
+        _file.setFormatter(logging.Formatter(_FORMAT))
+        _root.addHandler(_file)
+    except OSError:
+        # A read-only working directory should not stop the recommender running.
+        pass
+
+
+class RecommendationGuardrailError(Exception):
+    """Raised when user profile or input data fails system validation guardrails."""
+    pass
+
+
 # Tweak them for the "Experiments You Tried" section of the README:
 # e.g. lower GENRE_WEIGHT to 0.5 and watch the ranking shift.
 GENRE_WEIGHT = 2.0      # exact-match bonus for genre (biggest signal)
@@ -344,6 +376,18 @@ class Recommender:
         Pass a ScoringMode to rank with a different strategy (e.g. GENRE_FIRST).
         Pass diversity=True to apply the artist/genre fairness re-ranker.
         """
+        validate_user_profile({
+            "genre": user.favorite_genre,
+            "mood": user.favorite_mood,
+            "energy": user.target_energy,
+            "likes_acoustic": user.likes_acoustic,
+            "favorite_decade": user.favorite_decade,
+            "preferred_tags": user.preferred_tags,
+            "preferred_language": user.preferred_language,
+            "prefers_popular": user.prefers_popular,
+            "allow_explicit": user.allow_explicit,
+        })
+
         # Ranking rule: score every song, sort by score descending, take top k.
         ranked = sorted(
             self.songs,
@@ -373,29 +417,53 @@ def load_songs(csv_path: str) -> List[Dict]:
     Converts numeric columns to numbers, splits the pipe-separated mood_tags
     field into a list, and parses the explicit flag into a real bool, so the
     scoring logic can use every column directly.
+
+    A missing file or an unparseable number is reported as a
+    RecommendationGuardrailError naming the CSV row and column, rather than
+    crashing with a bare ValueError or silently dropping the row -- a dropped row
+    would quietly change every ranking that follows.
     """
     float_fields = {"energy", "tempo_bpm", "valence", "danceability", "acousticness"}
     int_fields = {"id", "popularity", "release_decade"}
     songs: List[Dict] = []
-    with open(csv_path, newline="", encoding="utf-8") as f:
+    try:
+        handle = open(csv_path, newline="", encoding="utf-8")
+    except FileNotFoundError:
+        _reject(f"Song catalog not found at '{csv_path}'. Run from the project root.")
+    except OSError as exc:                                  # unreadable / locked file
+        _reject(f"Song catalog at '{csv_path}' could not be read: {exc}")
+
+    with handle as f:
         reader = csv.DictReader(f)
-        for row in reader:
+        # DictReader numbers data rows from 1; +1 puts the number in line with the
+        # spreadsheet, where row 1 is the header.
+        for row_number, row in enumerate(reader, start=2):
             song = dict(row)
             for f_name in int_fields:
                 if f_name in song and song[f_name] != "":
-                    song[f_name] = int(song[f_name])
+                    try:
+                        song[f_name] = int(song[f_name])
+                    except (TypeError, ValueError):
+                        _reject(f"Row {row_number}: column '{f_name}' value "
+                                f"'{song[f_name]}' is not a whole number.")
             for f_name in float_fields:
                 if f_name in song and song[f_name] != "":
-                    song[f_name] = float(song[f_name])
+                    try:
+                        song[f_name] = float(song[f_name])
+                    except (TypeError, ValueError):
+                        _reject(f"Row {row_number}: column '{f_name}' value "
+                                f"'{song[f_name]}' is not a number.")
             # mood_tags is a pipe-separated list, e.g. "nostalgic|euphoric".
             if "mood_tags" in song:
                 song["mood_tags"] = [
-                    t.strip() for t in song["mood_tags"].split("|") if t.strip()
+                    t.strip() for t in str(song["mood_tags"]).split("|") if t.strip()
                 ]
             # explicit is stored as "True"/"False" text.
             if "explicit" in song:
                 song["explicit"] = str(song["explicit"]).strip().lower() == "true"
             songs.append(song)
+
+    logging.info("Loaded %d song(s) from %s", len(songs), csv_path)
     return songs
 
 
@@ -455,7 +523,15 @@ def recommend_songs(user_prefs: Dict, songs: List[Dict], k: int = 5,
     When diversity=True, a fairness re-ranker (`_diversified_order`) penalizes
     songs whose artist or genre already appears higher in the list, so the top
     results are not dominated by one artist or genre.
+
+    Both guardrails run first, so this path is protected exactly like the object
+    path in Recommender.recommend(). Nothing is scored until the input passes.
     """
+    validate_user_profile(user_prefs)
+    validate_catalog(songs)
+    if not isinstance(k, int) or isinstance(k, bool) or k < 1:
+        _reject(f"k must be an integer of at least 1, got '{k}'.")
+
     scored: List[Tuple[Dict, float, List[str]]] = []
     for song in songs:
         score, reasons = score_song(user_prefs, song, mode)
@@ -467,3 +543,80 @@ def recommend_songs(user_prefs: Dict, songs: List[Dict], k: int = 5,
         entries = [(s, sc, r, s.get("artist", ""), s.get("genre", "")) for s, sc, r in scored]
         return _diversified_order(entries, k)  # type: ignore[return-value]
     return scored[:k]
+
+# --- Project 4: Guardrails & Reliability Metrics ---
+
+def _reject(reason: str) -> None:
+    """Log a guardrail rejection and raise it, so every failure leaves a record."""
+    logging.error("Guardrail rejected input: %s", reason)
+    raise RecommendationGuardrailError(reason)
+
+
+def validate_user_profile(user_prefs: Dict) -> None:
+    """
+    Guardrail Check: Validates that required taste fields exist and are within bounds.
+    Raises RecommendationGuardrailError if invalid data is passed.
+
+    Called from BOTH entry points -- Recommender.recommend() and recommend_songs()
+    -- so the CLI path and the object path are guarded identically. Every
+    rejection is logged at ERROR level before it is raised.
+    """
+    if not isinstance(user_prefs, dict):
+        _reject(f"User profile must be a dictionary, got {type(user_prefs).__name__}.")
+
+    # Energy must be a real number inside the 0.0-1.0 scale the scorer assumes.
+    # bool is excluded explicitly because isinstance(True, int) is True in Python.
+    energy = user_prefs.get("energy", user_prefs.get("target_energy"))
+    if energy is not None:
+        if isinstance(energy, bool) or not isinstance(energy, (int, float)):
+            _reject(f"Target energy '{energy}' must be a float between 0.0 and 1.0.")
+        if not (0.0 <= energy <= 1.0):
+            _reject(f"Target energy '{energy}' must be a float between 0.0 and 1.0.")
+
+    # Genre and mood are matched with .lower(), so a non-string would crash the
+    # scorer deep inside _score(). Catch it here instead, where the message is clear.
+    for key, alias in (("genre", "favorite_genre"), ("mood", "favorite_mood")):
+        value = user_prefs.get(key, user_prefs.get(alias))
+        if value is not None and not isinstance(value, str):
+            _reject(f"Preferred {key} must be a string, got {type(value).__name__}.")
+        if isinstance(value, str) and value.strip() == "":
+            _reject(f"Preferred {key} must not be blank.")
+
+    logging.info("Guardrail passed: User profile structure is valid.")
+
+
+def validate_catalog(songs: List[Dict]) -> None:
+    """
+    Guardrail Check: the catalog must be a non-empty list of songs carrying the
+    four fields the baseline scorer reads. Ranking an empty or malformed catalog
+    would otherwise "succeed" and silently return nothing.
+    """
+    if not isinstance(songs, list):
+        _reject(f"Song catalog must be a list, got {type(songs).__name__}.")
+    if not songs:
+        _reject("Song catalog is empty -- there is nothing to recommend.")
+
+    required = ("genre", "mood", "energy", "acousticness")
+    for index, song in enumerate(songs):
+        if not isinstance(song, dict):
+            _reject(f"Song at index {index} must be a dict, got {type(song).__name__}.")
+        missing = [field_name for field_name in required if field_name not in song]
+        if missing:
+            _reject(f"Song at index {index} is missing required field(s): {', '.join(missing)}.")
+
+    logging.info("Guardrail passed: catalog of %d song(s) is valid.", len(songs))
+
+
+def calculate_confidence_score(recommendations: List[Tuple[Dict, float, List[str]]]) -> float:
+    """
+    Reliability Metric: Computes an overall confidence rating (0.0 to 1.0) 
+    based on the average score of top recommendations relative to max possible score.
+    """
+    if not recommendations:
+        return 0.0
+    
+    # Highest possible theoretical score with base weights is around 5.0
+    max_possible_score = 5.0
+    avg_score = sum(item[1] for item in recommendations) / len(recommendations)
+    confidence = min(avg_score / max_possible_score, 1.0)
+    return round(confidence, 2)

@@ -148,8 +148,29 @@ Overall, the comparisons confirmed the system is testing for the right things: g
 decide the very top pick, while energy and the acoustic preference explain why certain songs
 cross over between similar profiles and disappear between opposite ones.
 
-No numeric metrics were used — this was a hands-on comparison of whether the rankings and their
-explanations matched what each type of listener would reasonably want.
+**From hands-on comparison to re-runnable criteria.** The comparisons above started as me
+reading output and deciding whether it looked right. That judgement is now written down as
+checks anyone can re-run, so it is not just my word: `src/evaluate.py` turns 16 of these
+judgements into machine criteria ("a lofi listener's top 3 must actually be low-energy," "no
+explicit song may reach a clean listener's top 5") and prints a pass/fail table with evidence.
+
+Current results, reproducible with `python -m pytest -q` and `python -m src.evaluate`:
+
+| Layer | Result |
+| --- | --- |
+| Automated tests | 44 of 44 pass |
+| Human-evaluation criteria | 15 of 16 pass |
+| Mean confidence across the four profiles | 0.90 (1.00 pop → 0.65 synthwave) |
+
+The single failing criterion is the energy bias described in section 6, now measured rather than
+just described: the energy term spreads 0.62 across the catalog for a listener at target 0.9 but
+only 0.40 at target 0.5. The harness exits non-zero while that is true, so the limitation stays
+visible instead of becoming a paragraph that could quietly disappear. Full tables in
+[evaluation.md](evaluation.md).
+
+The honest caveat: none of this measures *accuracy*. Every check tests whether the system does
+what I designed it to do, not whether the recommendations are genuinely good — that would need
+real listeners rating real lists, which a 17-song invented catalog cannot support.
 
 ---
 

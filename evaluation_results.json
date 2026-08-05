@@ -1,0 +1,266 @@
+{
+  "catalog": {
+    "path": "data/songs.csv",
+    "songs": 17
+  },
+  "corpus": {
+    "chunks": 39,
+    "documents": [
+      "artist_profiles.md",
+      "genre_guide.md",
+      "song_reviews.md"
+    ]
+  },
+  "summary": {
+    "total": 32,
+    "passed": 31,
+    "failed": 1,
+    "mean_confidence": 0.9
+  },
+  "confidence_by_profile": {
+    "High-Energy Pop": 1.0,
+    "Chill Lofi": 1.0,
+    "Deep Intense Rock": 0.95,
+    "Clean Nostalgic Synthwave": 0.65
+  },
+  "persona_metrics": {
+    "baseline": {
+      "words": 18.459,
+      "sentences": 1.0,
+      "avg_sentence_words": 18.459,
+      "type_token_ratio": 0.931,
+      "marker_rate": 0.0,
+      "digits": 15.304,
+      "vocab_overlap_with_baseline": 1.0,
+      "fact_coverage": 1.0,
+      "description": "Unstyled recommender output."
+    },
+    "librarian": {
+      "words": 24.896,
+      "sentences": 6.378,
+      "avg_sentence_words": 3.926,
+      "type_token_ratio": 0.957,
+      "marker_rate": 0.505,
+      "digits": 15.304,
+      "vocab_overlap_with_baseline": 0.214,
+      "fact_coverage": 0.875,
+      "description": "Neutral catalogue register. Clipped declaratives, numbers retained, no flourish."
+    },
+    "music_critic": {
+      "words": 56.378,
+      "sentences": 3.0,
+      "avg_sentence_words": 18.793,
+      "type_token_ratio": 0.79,
+      "marker_rate": 0.401,
+      "digits": 15.304,
+      "vocab_overlap_with_baseline": 0.108,
+      "fact_coverage": 1.0,
+      "description": "Formal analytical register. Long hedged sentences, numbers retained."
+    },
+    "radio_dj": {
+      "words": 30.644,
+      "sentences": 3.0,
+      "avg_sentence_words": 10.215,
+      "type_token_ratio": 0.873,
+      "marker_rate": 0.344,
+      "digits": 1.896,
+      "vocab_overlap_with_baseline": 0.117,
+      "fact_coverage": 0.711,
+      "description": "High-energy station voice. Short sentences, second person, no numbers."
+    }
+  },
+  "results": [
+    {
+      "test_input": "Corpus at data/docs/",
+      "criteria": "Indexes at least 30 chunks across at least 3 documents",
+      "result": "Pass",
+      "evidence": "39 chunks across 3 documents"
+    },
+    {
+      "test_input": "Free text: \"something calm for late-night studying\" (names no genre)",
+      "criteria": "Top 3 are all low-energy (<= 0.5), i.e. retrieval understood the request",
+      "result": "Pass",
+      "evidence": "inferred genre 'lofi', top-3 energies [0.35, 0.42, 0.38]"
+    },
+    {
+      "test_input": "Same request, keyword scan vs retrieval",
+      "criteria": "Retrieval scores measurably higher confidence than the pre-corpus baseline",
+      "result": "Pass",
+      "evidence": "confidence 0.22 (keyword scan) -> 0.73 (retrieval)"
+    },
+    {
+      "test_input": "Free text: \"rainy afternoon jazz for cooking dinner\"",
+      "criteria": "Explanations cite the document that supported the pick",
+      "result": "Pass",
+      "evidence": "2 document citation(s) in the top 3"
+    },
+    {
+      "test_input": "Free text: \"upbeat music for the gym, keep it clean\"",
+      "criteria": "Retrieval detects the clean-audio request and no explicit song appears",
+      "result": "Pass",
+      "evidence": "allow_explicit=False, explicit in top-5: none"
+    },
+    {
+      "test_input": "Genre adjacency (lofi, synthwave, rock)",
+      "criteria": "Corpus supplies neighbouring genres that songs.csv does not contain",
+      "result": "Pass",
+      "evidence": "lofi -> ambient, jazz, acoustic; synthwave -> edm, pop; rock -> indie pop, pop"
+    },
+    {
+      "test_input": "All four demo requests through the agent",
+      "criteria": "Every run terminates inside the 12-step budget",
+      "result": "Pass",
+      "evidence": "all 4 requests finished in [5, 7, 7, 7] steps (budget 12)"
+    },
+    {
+      "test_input": "Agent: \"retro synthwave for a night drive\" (thin genre)",
+      "criteria": "Agent notices low confidence and calls widen_genre rather than returning it",
+      "result": "Pass",
+      "evidence": "tools: retrieve_documents -> infer_profile -> search_catalog -> check_confidence -> widen_genre -> check_confidence -> finalize"
+    },
+    {
+      "test_input": "Agent: \"chill instrumental background music for deep work\"",
+      "criteria": "Agent caps one artist at 2 of 5 slots",
+      "result": "Pass",
+      "evidence": "most slots one artist holds after capping: 2 (cap 2)"
+    },
+    {
+      "test_input": "Agent: \"aggressive rock for lifting weights, keep it clean\"",
+      "criteria": "Agent upgrades the -3.0 penalty to a hard filter; zero explicit songs returned",
+      "result": "Pass",
+      "evidence": "explicit songs surviving: none"
+    },
+    {
+      "test_input": "Agent reasoning trace",
+      "criteria": "Every step names a registered tool and carries an observation, thought and result",
+      "result": "Pass",
+      "evidence": "5 steps, unknown tools: none, all annotated: True"
+    },
+    {
+      "test_input": "All three personas over 135 synthetic explanations",
+      "criteria": "Each voice diverges from baseline (vocabulary overlap < 0.5)",
+      "result": "Pass",
+      "evidence": "librarian 0.214; music_critic 0.108; radio_dj 0.117"
+    },
+    {
+      "test_input": "All three personas",
+      "criteria": "Styling changes tone only: scores are identical across every voice",
+      "result": "Pass",
+      "evidence": "scores identical across all voices: True"
+    },
+    {
+      "test_input": "All three personas pairwise",
+      "criteria": "Each voice is distinguishable from every other voice, not just from baseline",
+      "result": "Pass",
+      "evidence": "all persona pairs below 0.5 vocabulary overlap: True"
+    },
+    {
+      "test_input": "radio_dj voice",
+      "criteria": "Conforms to its few-shot spec: reads out far fewer numbers than baseline",
+      "result": "Pass",
+      "evidence": "digits per explanation: baseline 15.304, radio_dj 1.896"
+    },
+    {
+      "test_input": "music_critic voice",
+      "criteria": "Conforms to its few-shot spec: substantially longer than baseline",
+      "result": "Pass",
+      "evidence": "words per explanation: baseline 18.459, music_critic 56.378"
+    },
+    {
+      "test_input": "Profile: High-Energy Pop (pop/happy/0.9)",
+      "criteria": "#1 pick matches both the requested genre and mood",
+      "result": "Pass",
+      "evidence": "#1 = Sunrise City (pop/happy, 6.75)"
+    },
+    {
+      "test_input": "Profile: Chill Lofi (lofi/chill/0.3)",
+      "criteria": "Top 3 are all low-energy (<= 0.5), i.e. actually calm",
+      "result": "Pass",
+      "evidence": "top-3 energies [0.35, 0.42, 0.38], all <= 0.5: True"
+    },
+    {
+      "test_input": "Profile: Deep Intense Rock (rock/intense/0.85)",
+      "criteria": "#1 pick matches the requested genre",
+      "result": "Pass",
+      "evidence": "#1 = Basement Riff (rock, 6.91)"
+    },
+    {
+      "test_input": "Profile: High-Energy Pop (pop/happy/0.9)",
+      "criteria": "Top 3 are all high-energy (>= 0.7)",
+      "result": "Pass",
+      "evidence": "top-3 energies [0.82, 0.93, 0.9], all >= 0.7: True"
+    },
+    {
+      "test_input": "Profile: Clean Nostalgic Synthwave, allow_explicit=False",
+      "criteria": "No explicit song appears anywhere in the top 5",
+      "result": "Pass",
+      "evidence": "explicit songs in top-5: none"
+    },
+    {
+      "test_input": "Profile: Chill Lofi",
+      "criteria": "Every recommendation carries at least one reason",
+      "result": "Pass",
+      "evidence": "top-5 with no reasons: none"
+    },
+    {
+      "test_input": "All four profiles",
+      "criteria": "Confidence score stays within 0.0-1.0",
+      "result": "Pass",
+      "evidence": "confidence = 1.00"
+    },
+    {
+      "test_input": "Niche (synthwave) vs well-served (pop) listener",
+      "criteria": "Confidence is LOWER for the niche listener, i.e. the metric detects a thin catalog",
+      "result": "Pass",
+      "evidence": "pop 1.00 vs synthwave 0.65"
+    },
+    {
+      "test_input": "Profile: Chill Lofi, diversity off vs on",
+      "criteria": "Diversity re-ranker reduces how many top-5 slots one artist holds",
+      "result": "Pass",
+      "evidence": "most slots one artist holds: 3 -> 2 with diversity on"
+    },
+    {
+      "test_input": "Listener wanting extreme energy (target 0.9)",
+      "criteria": "Energy feature varies enough across the catalog (spread >= 0.50) to affect ranking",
+      "result": "Pass",
+      "evidence": "target 0.9: energy spread 0.62 (need >= 0.50)"
+    },
+    {
+      "test_input": "Listener wanting middling energy (target 0.5)",
+      "criteria": "Energy feature varies enough across the catalog (spread >= 0.50) to affect ranking",
+      "result": "Fail",
+      "evidence": "target 0.5: energy spread 0.40 (need >= 0.50)"
+    },
+    {
+      "test_input": "Profile with target_energy = 1.5 (out of range)",
+      "criteria": "Refused before scoring, with a clear error",
+      "result": "Pass",
+      "evidence": "refused: Target energy '1.5' must be a float between 0.0 and 1.0."
+    },
+    {
+      "test_input": "Profile with genre = 123 (wrong type)",
+      "criteria": "Refused before scoring, with a clear error",
+      "result": "Pass",
+      "evidence": "refused: Preferred genre must be a string, got int."
+    },
+    {
+      "test_input": "Empty song catalog",
+      "criteria": "Refused instead of returning an empty recommendation list",
+      "result": "Pass",
+      "evidence": "refused: Song catalog is empty -- there is nothing to recommend."
+    },
+    {
+      "test_input": "Missing catalog file (data/does_not_exist.csv)",
+      "criteria": "Refused with a message naming the path",
+      "result": "Pass",
+      "evidence": "refused: Song catalog not found at 'data/does_not_exist.csv'. Run from the project root."
+    },
+    {
+      "test_input": "k = 0 requested",
+      "criteria": "Refused instead of silently returning nothing",
+      "result": "Pass",
+      "evidence": "refused: k must be an integer of at least 1, got '0'."
+    }
+  ]
+}

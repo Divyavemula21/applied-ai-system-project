@@ -1,0 +1,462 @@
+# VibeMatch 2.0 — A Music Recommender That Shows Its Work
+
+This is a command-line music recommender. It scores every song in a small catalog against a
+listener's taste profile, ranks them, and prints the points behind each pick. Before it scores
+anything it checks the input, and after it ranks it reports a confidence score for the list it
+just produced.
+
+Most recommenders hand you a list and expect you to trust it. This one shows its math. Every
+song comes back with its own reasons — `genre match: pop (+2.0)`, `energy 0.82 close to target
+0.9 (+0.92)` — so I can add the numbers up by hand and see exactly why a song won. There is no
+machine learning model inside it, just weighted rules and sorting. That is the point: when the
+scoring is fully visible, you can argue with it.
+
+## The original project (Module 3)
+
+My Module 3 project was **VibeMatch 1.0**, the Music Recommender Simulation. It took a short
+taste profile — one favorite genre, one favorite mood, a target energy level, and whether the
+listener likes acoustic music — and scored 17 songs from a CSV file against it, where a genre
+match earned +2.0, a mood match +1.0, energy closeness up to +1.0, and acoustic agreement up to
++0.5. It sorted the songs highest first and printed a short reason list for each one. Because it
+scored songs on their features rather than on play history, it could rank a brand-new song
+perfectly well, but it was only ever a classroom simulation over a made-up catalog.
+
+This project keeps that scoring core intact and builds a reliability layer around it: a guardrail
+on the input, a confidence score wired into the main flow, five extra song attributes, four
+scoring strategies I can switch between, a diversity penalty, and a pytest suite.
+
+## Architecture overview
+
+The diagram lives in [diagrams/architecture.mmd](diagrams/architecture.mmd), with a
+[Markdown version](diagrams/architecture.md) that renders on GitHub and lists what each part
+does. It reads top to bottom in four bands.
+
+**1. Input.** `data/songs.csv` (17 songs, 15 attributes each), the four taste profiles in
+[src/main.py](src/main.py), and whichever scoring mode I picked.
+
+**2. Process.** All of it in [src/recommender.py](src/recommender.py). `load_songs()` reads the
+CSV and converts each column to the right type. `validate_user_profile()` is the guardrail.
+`score_song()` and `_score_song()` both call one shared `_score()` function, which returns a
+score and a list of reasons. The songs then get sorted highest first, and
+`_diversified_order()` can re-rank them to spread out repeated artists and genres.
+
+**3. Evaluate and output.** `calculate_confidence_score()` rates the whole top-k list, and
+`render_table()` prints the ranking with every reason on its own line. Everything goes to the
+terminal; no files are written.
+
+**4. Checking the results.** This is where the tests and I come in.
+[tests/test_recommender.py](tests/test_recommender.py) checks the guardrail, the ranking order,
+the explanations, and the confidence bounds. Then I read the reason lists myself and decide
+whether a ranking actually suits that listener, which is what I wrote up in
+[model_card.md](model_card.md) and [ai_interactions.md](ai_interactions.md).
+
+Two things in that diagram are easy to get wrong, so I drew them deliberately. The diversity
+penalty can't live inside the per-song scoring function, because a song's penalty depends on
+which songs were already picked — so it happens after sorting instead. And the guardrail is
+currently called from `Recommender.recommend()` but not from `recommend_songs()`, which is the
+path the CLI actually uses. That gap is real and one of my tests catches it, so I drew it rather
+than hiding it.
+
+## Setup
+
+Needs Python 3.9 or newer. Nothing downloads anything. Run these from the project root:
+
+```bash
+# 1. Create and activate a virtual environment
+python -m venv .venv
+source .venv/bin/activate          # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Run the recommender
+python -m src.main
+
+# 4. Run the tests
+python -m pytest -q
+```
+
+Run it from the project root, because it looks for `data/songs.csv` by a relative path. To change
+the ranking strategy, edit `SCORING_MODE` at the top of [src/main.py](src/main.py) to
+`"Balanced"`, `"Genre-First"`, `"Mood-First"`, or `"Energy-Focused"`.
+
+## Sample interactions
+
+These are all real output from `python -m src.main`, trimmed to fit.
+
+### 1. A high-energy pop listener
+
+**Input:** genre `pop`, mood `happy`, energy `0.9`, not acoustic, favorite decade `2020`, tags
+`euphoric` and `energetic`, language `english`, prefers popular songs, explicit allowed.
+
+**Output:**
+
+```
+===========================================
+High-Energy Pop  (pop / happy / energy 0.9)
+===========================================
+Reliability confidence score: 1.00
++---+----------------+---------------+-------+------------------------------------------------+
+| # | Title          | Artist        | Score | Reasons                                        |
++---+----------------+---------------+-------+------------------------------------------------+
+| 1 | Sunrise City   | Neon Echo     |  6.75 | genre match: pop (+2.0)                        |
+|   |                |               |       | mood match: happy (+1.0)                       |
+|   |                |               |       | energy 0.82 close to target 0.9 (+0.92)        |
+|   |                |               |       | produced/electronic, which you prefer (+0.41)  |
+|   |                |               |       | from your favorite decade (2020s) (+1.0)       |
+|   |                |               |       | tags match: euphoric (+0.5)                    |
+|   |                |               |       | language match: english (+0.5)                 |
+|   |                |               |       | popular (85/100) (+0.42)                       |
++---+----------------+---------------+-------+------------------------------------------------+
+| 2 | Gym Hero       | Max Pulse     |  5.89 | genre match: pop (+2.0)                        |
+|   |                |               |       | energy 0.93 close to target 0.9 (+0.97)        |
+|   |                |               |       | produced/electronic, which you prefer (+0.47)  |
+|   |                |               |       | from your favorite decade (2020s) (+1.0)       |
+|   |                |               |       | tags match: energetic (+0.5)                   |
+|   |                |               |       | language match: english (+0.5)                 |
+|   |                |               |       | popular (88/100) (+0.44)                       |
++---+----------------+---------------+-------+------------------------------------------------+
+```
+
+Gym Hero sits at number 2 even though its mood is intense, not happy. It wins on the two
+heaviest factors, genre and energy, and the reason list makes that obvious instead of leaving me
+guessing.
+
+### 2. The same listener under all four scoring modes
+
+**Input:** one profile, re-ranked by each mode in the `MODES` registry.
+
+**Output:**
+
+```
+MODE COMPARISON for 'High-Energy Pop'
+
+-- Balanced --
+  1. Sunrise City       (pop/happy)  6.75
+  2. Gym Hero           (pop/intense)  5.89
+  3. Festival Sky       (edm/happy)  4.93
+
+-- Genre-First --
+  1. Sunrise City       (pop/happy)  7.29
+  2. Gym Hero           (pop/intense)  6.40
+  3. Festival Sky       (edm/happy)  4.43
+
+-- Mood-First --
+  1. Sunrise City       (pop/happy)  7.75
+  2. Festival Sky       (edm/happy)  6.93
+  3. Rooftop Lights     (indie pop/happy)  5.53
+
+-- Energy-Focused --
+  1. Sunrise City       (pop/happy)  7.09
+  2. Gym Hero           (pop/intense)  6.83
+  3. Festival Sky       (edm/happy)  6.43
+```
+
+Mood-First pushes the intense-mood Gym Hero out of the top 3 entirely and pulls up Rooftop
+Lights instead. Same code, same songs, different weights.
+
+### 3. The diversity penalty
+
+**Input:** the Chill Lofi profile (lofi, chill, energy 0.3, likes acoustic), run with the penalty
+off and then on.
+
+**Output:**
+
+```
+DIVERSITY COMPARISON for 'Chill Lofi'
+
+-- diversity OFF --
+  1. Library Rain       (Paper Lanterns, lofi)  7.10
+  2. Midnight Coding    (LoRoom, lofi)  6.43
+  3. Sleepy Static      (LoRoom, lofi)  5.56
+  4. Focus Flow         (LoRoom, lofi)  5.50
+  5. Spacewalk Thoughts (Orbit Bloom, ambient)  3.74
+
+-- diversity ON --
+  1. Library Rain       (Paper Lanterns, lofi)  7.10
+  2. Midnight Coding    (LoRoom, lofi)  5.68
+  3. Spacewalk Thoughts (Orbit Bloom, ambient)  3.74
+  4. Coffee Shop Stories (Slow Stereo, jazz)  2.62
+  5. Sleepy Static      (LoRoom, lofi)  2.56
+```
+
+With the penalty off, one artist (LoRoom) filled three of the top four slots. With it on, LoRoom
+keeps one high slot and an ambient track and a jazz track move into the top 5.
+
+### 4. Bad input hitting the guardrail
+
+**Input:** a profile with `target_energy = 1.5`, which is outside the allowed 0.0 to 1.0 range.
+
+**Output:**
+
+```
+RecommendationGuardrailError: Target energy '1.5' must be a float between 0.0 and 1.0.
+```
+
+Nothing gets scored or ranked. The run stops right there.
+
+One more result worth showing: the Clean Nostalgic Synthwave profile comes back with a confidence
+score of **0.65** instead of 1.00. That's correct — the catalog holds only one synthwave song, so
+there isn't much for a niche listener to match on. The confidence score is doing its job.
+
+## Design decisions
+
+**The weights live in a data object, not in four copies of the code.** I wanted four ranking
+modes, but all four differ only by their weights, not by the steps of the algorithm. So instead
+of writing a class per mode, I put the weights in a small frozen `ScoringMode` dataclass and let
+one shared `_score()` function read from whichever mode gets passed in. The trade-off is that a
+mode can only change weights. If I ever wanted a mode that filtered explicit songs out entirely
+instead of penalizing them, it wouldn't fit this design.
+
+**The diversity penalty happens at rank time.** A song's penalty depends on which songs are
+already in the list, so it can't be a per-song feature. `_diversified_order()` builds the top-k
+greedily after sorting. The trade-off is that greedy picking isn't guaranteed to produce the best
+possible list, and the two penalties (−1.5 for a repeated artist, −0.75 for a repeated genre) are
+numbers I chose by hand and tuned by looking at the output.
+
+**Explanations are part of the output, not a debug flag.** Every scoring rule appends a reason
+string, and the table prints each reason on its own line. The trade-off is that the tables get
+tall and the output roughly doubles in size. I decided being able to audit a score was worth more
+than a compact list.
+
+**Everything defaults to the old behavior.** All five new song attributes and all the new
+preferences have defaults, `mode=None` falls back to the original weights, and `diversity` is off
+unless I turn it on. A profile that ignores the new features scores exactly what it scored in
+VibeMatch 1.0, which is why my older tests kept passing while I added things.
+
+**Plain `csv` and a hand-built table instead of pandas and tabulate.** The project runs with no
+real third-party dependency. The trade-off is that `render_table()` is about 40 lines of column
+width math that a library would have done in one call. (`requirements.txt` still lists pandas and
+streamlit from the starter template. Neither is imported and both could go.)
+
+**Confidence is just the mean score divided by 5.0.** It's simple, it stays between 0 and 1, and
+I can explain it in one sentence. The trade-off is that 5.0 is a ceiling I picked myself, so the
+number really means "how strongly did these songs match" and not "how likely is the listener to
+agree." It's a relative signal, not an accuracy figure.
+
+## Testing summary
+
+Right now `python -m pytest -q` reports **3 passed, 1 failed**.
+
+**What worked.** Three of the four tests pass: the ranking order test (the pop, happy, high-energy
+song comes out on top), the explanation test (`explain_recommendation()` returns a real non-empty
+string), and the confidence test, which checks the score stays between 0.0 and 1.0 and also
+equals exactly 0.4 for a known input — so it pins the actual math, not just the range.
+
+Checking things by hand caught what the tests didn't. I confirmed the explicit penalty by running
+Basement Riff through the Deep Intense Rock profile both ways: **6.91** with `allow_explicit=True`
+and **3.91** with `False`, a clean −3.0 difference. I checked that the CSV loads `mood_tags` as a
+real list and `explicit` as a real boolean instead of strings. And I checked the diversity
+re-ranker by reading the off/on comparison above.
+
+**What didn't.** `test_recommend_songs_uses_guardrails_for_invalid_profile_data` fails.
+`validate_user_profile()` gets called from `Recommender.recommend()` but not from
+`recommend_songs()`, and `recommend_songs()` is the one `src/main.py` actually uses. So the
+guardrail protects the object version while the CLI path runs without it, and an out-of-range
+energy value goes straight into scoring. The fix is one line at the top of `recommend_songs()`:
+`validate_user_profile(user_prefs)`.
+
+There's also a problem no test covers at all, which I wrote up in [model_card.md](model_card.md):
+the energy formula `1 - |song energy - target energy|` barely affects the ranking for a listener
+who wants middling energy (a spread of only 0.40 at target 0.5) but strongly shapes it for
+someone who wants extreme energy (a spread of 0.62 at target 0.9).
+
+**What I learned.** The failing test turned out to be the most useful thing in the suite. It
+caught something reading the code did not, because both entry points *look* like they validate and
+only one of them does. That's the real cost of having two APIs over one engine: I added a safety
+check to one path and it was silently missing from the other, and only a test that exercises each
+path separately notices.
+
+I also learned that passing tests say nothing about fairness. The energy bias produces output
+that is valid, in range, and fully explained, and no assertion I wrote would ever flag it.
+Catching that took reading the results and asking whether they were *fair*, not whether they were
+*correct*.
+
+## Reflection
+
+The math in this project is simple enough that anyone could follow it, and that's exactly what
+surprised me. The hard part was never the algorithm. It was deciding what a good recommendation
+even is, and then proving the system delivered it. How much should genre outweigh mood? Is one
+artist taking three of five slots a bug or a preference? What does a confidence score of 0.65
+actually let me claim? Those are all judgment calls, and writing them down as real numbers in the
+code turned them into something I could argue about instead of something invisible.
+
+Making the system explain itself changed how I worked, too. Because every score arrived with its
+reasons, I could check the math by hand and find things I would never have spotted by staring at
+the code — like the skipped guardrail and the energy bias. Debugging *behavior* turned out to be a
+completely different skill from debugging *syntax*, and a system that just printed a list would
+have given me nothing to work with.
+
+My responsible-AI reflection, the system's limitations, and how I collaborated with AI tools are
+in [model_card.md](model_card.md), sections 6 and 9, with the per-feature notes in
+[ai_interactions.md](ai_interactions.md).
+Two notes before you edit:
+
+
+---
+
+## 10. Responsible AI Reflection
+
+### 10.1 What are the limitations and biases in my system?
+
+Section 6 covers the main bias in detail; this is the full list, including the ones I only
+found by testing.
+
+**The energy bias is measurable and still unfixed.** The energy term is
+`1 - |song energy - target energy|`. For a listener who wants extreme energy (target 0.9)
+that term spreads **0.62** across the catalog, so it genuinely moves the ranking. For a
+listener who wants middling energy (target 0.5) it spreads only **0.40** — every song
+scores about the same, so energy collapses toward a constant and barely affects their
+results. The system effectively listens to the energy preference of extreme listeners and
+mostly ignores it for moderate ones. This is criterion 11 in `src/evaluate.py`, and it is
+the one criterion that fails.
+
+**Well-represented tastes get better results than niche ones.** The catalog has four lofi
+songs but only one each of ambient, synthwave, and indie pop. The confidence score makes
+this visible: 1.00 for a pop listener, **0.65** for a synthwave listener. The system is
+not broken for niche listeners, it just has nothing good to offer them, and a thin
+catalog is a fairness problem, not only a data problem.
+
+**Genre is all-or-nothing.** A lofi listener earns nothing for an ambient or jazz song
+even though those are close neighbours. Someone whose taste sits between genres is served
+worse than someone whose taste sits squarely inside one.
+
+**"No explicit content" is a penalty, not a filter.** `EXPLICIT_PENALTY = 3.0` subtracts
+points; it does not remove the song. In my current catalog no explicit song survives into
+a clean listener's top 5, so that criterion passes — but that is a fact about my data, not
+a guarantee from my code. On a different catalog, an explicit song that matched strongly
+enough on everything else could still surface for a user who explicitly opted out. This is
+the limitation I would fix first.
+
+**The confidence score is not an accuracy figure.** It is the mean top-k score divided by
+a 5.0 ceiling I chose myself. It means "how strongly did these songs match this profile,"
+not "how likely is this listener to agree." Two of my four profiles hit exactly 1.00,
+which means the ceiling saturates and the metric cannot tell a good list from an excellent
+one.
+
+**Several numbers are just my judgment.** The weights (2.0 genre, 1.0 mood, 1.0 energy,
+0.5 acoustic) and the diversity penalties (−1.5 repeat artist, −0.75 repeat genre) were
+picked by hand and tuned by looking at output until it seemed right. The greedy
+re-ranker is also not guaranteed to produce the optimal diverse list.
+
+**Nothing here measures whether the recommendations are actually good.** Every one of my
+44 tests and 16 criteria checks whether the system does what I designed it to do. Real
+accuracy would need real listeners rating real lists, which 17 invented songs cannot
+support.
+
+### 10.2 Could my AI be misused, and how would I prevent that?
+
+The honest answer is that the explanations are the most misusable part, which surprised me
+because I built them as the trustworthy part.
+
+**Misuse 1: the reasons make hand-tuned weights look like objective analysis.** Every pick
+comes with `genre match: pop (+2.0)`, which reads like the system discovered something.
+It didn't — I chose 2.0. Anyone could raise `POPULARITY_WEIGHT`, or quietly add points for
+one label's artists, and the reason list would still read as neutral taste matching. The
+explanation shows *which* rules fired but never reveals *who chose the numbers or why*.
+That is exactly the shape a payola-style promotion system would take, and my output would
+launder it as personalization.
+
+**Misuse 2: confidence 1.00 sounds like certainty.** Someone quoting "the AI was 100%
+confident" would be badly misrepresenting a number that only means "the mean score cleared
+my arbitrary 5.0 ceiling."
+
+**Misuse 3: the diversity re-ranker inverts cleanly.** Flip the sign on the penalties and
+the same function *concentrates* one artist in the top slots instead of spreading them out.
+The fairness feature is one minus sign away from being an anti-fairness feature.
+
+**Misuse 4: filter bubbles.** Exact-match genre plus no exploration term means the system
+only ever returns more of what someone already asked for.
+
+**What prevents it today, and what I would add.** The real protections right now are
+structural: it is a classroom simulation on an invented catalog, it collects no user data,
+it makes no network calls, it stores no profiles, and section 2 states it is not for real
+users or real decisions about people. If this were ever pointed at real listeners I would
+(a) print the active mode and its full weights alongside every ranking, so the ranking's
+priorities can never be hidden from the person reading it, (b) make `allow_explicit=False`
+a hard filter rather than a penalty, (c) relabel the confidence score as a match-strength
+signal so nobody reads it as a probability, and (d) require the weights to live in a
+reviewed config file rather than being editable constants, so changing whose music wins
+leaves a record.
+
+### 10.3 What surprised me while testing reliability?
+
+**Safety code that exists is not safety code that runs.** I wrote `validate_user_profile()`,
+watched it reject `energy: 1.5`, and considered the guardrail done. It was wired to
+`Recommender.recommend()` but not to `recommend_songs()` — the path `src/main.py` actually
+uses. So the entry point nobody tested was protected and the entry point every run used was
+not. Both functions *looked* like they validated. I would never have caught it by reading
+the code; only a test that exercised each path separately did. My suite was 3 of 4 passing
+because of it, and that single failing test was the most valuable thing I wrote.
+
+**Passing tests say nothing about fairness.** This was the bigger surprise. My suite is now
+44 of 44 green, and the energy bias sails straight through it, because the biased output is
+valid, in range, correctly sorted, and fully explained. It is just unfair. No assertion I
+could write about correctness would ever flag it. Catching it took looking at results and
+asking a different question — *is this fair?* rather than *is this right?* So I turned that
+question into a criterion with a numeric threshold (energy spread must be ≥ 0.50), which is
+the only reason it now shows up as a red row instead of a paragraph I could quietly drop
+when it got inconvenient.
+
+**Guardrails were missing where I hadn't thought to look.** Out-of-range energy was the
+failure I had imagined. Testing turned up an empty catalog, a song missing its required
+fields, `k = 0`, a missing CSV file, and a malformed number in the CSV — all of which
+either crashed with an unhelpful error or "succeeded" while returning nothing useful.
+
+**A subtle one: `isinstance(True, int)` is `True` in Python.** So `0.0 <= True <= 1.0`
+passes, and a boolean would have slipped through my energy check as the value 1. My range
+check looked airtight and wasn't.
+
+**The confidence score worked better than I expected in one direction and worse in the
+other.** It correctly flagged the thin catalog for a niche listener (0.65). But it pinned at
+exactly 1.00 for two different profiles, so at the top of its range it stops discriminating
+at all.
+
+### 10.4 How I collaborated with AI on this project
+
+I used an AI coding assistant throughout, mostly to move faster on things I already
+understood: turning my scoring recipe into code, formatting the terminal tables, expanding
+the test suite, and talking through edge cases I hadn't considered. My working rule ended up
+being that AI was reliable for *structure* and unreliable for *facts* — it was good at "here
+is how to organise this" and untrustworthy at "here is what your code outputs."
+
+**A helpful suggestion: the diversity penalty cannot live in per-song scoring.** When I
+described wanting to stop one artist dominating the list, I was planning to add it as
+another term inside `_score()`, next to genre and mood. The assistant pointed out that this
+cannot work, because a song's penalty depends on *which songs have already been selected* —
+which is information that does not exist while you are scoring one song in isolation. That
+reframing is why `_diversified_order()` runs greedily after sorting instead, and why the
+architecture diagram has a separate re-ranker stage. It caught a design error before I wrote
+code, not after.
+
+The other genuinely useful catch was the `isinstance(True, int)` gotcha in 10.3. That is
+exactly the kind of language trivia an assistant knows and I didn't, and it turned into a
+real line of defence in the guardrail.
+
+**A flawed suggestion: confidently stated numbers that were simply wrong.** While drafting
+the README's testing section, the assistant wrote up my explicit-penalty check as "4.41 with
+`allow_explicit=True` and 1.41 with `False`." The numbers were specific, plausible, formatted
+exactly like real output, and correctly showed the −3.0 difference I was trying to
+demonstrate. They were also fabricated. When I actually ran Basement Riff through the Deep
+Intense Rock profile, the real values were **6.91 and 3.91** — the earlier pair came from a
+different, older profile and had been carried forward without being re-checked.
+
+What makes this the instructive failure is that nothing about it looked wrong. It was not a
+crash or a syntax error; it was a fluent, confident, well-formatted claim about my own
+program's behaviour that I could only falsify by running the program. If I had trusted it, my
+README would have contained invented evidence in the exact section where I was arguing that
+my system proves things rather than just asserting them.
+
+Smaller versions of the same problem showed up repeatedly: an edit that added text after a
+docstring was already closed, breaking the module with a syntax error until the linter caught
+it; a leftover `None_type := True` artifact in a test parameter list; and a claim that a file
+encoding was fixed, based on the edit tool reporting success rather than on checking the
+actual bytes — which were still UTF-16. Earlier in the project (section 9) the same pattern
+appeared as profiles that silently did nothing because the dictionary keys were wrong.
+
+**What I take from it.** The pattern in every case is that the AI was wrong in ways that
+still *looked* right, so reviewing its output by reading it was never enough — I had to run
+the code, check the arithmetic by hand, and inspect the actual bytes. That is the same lesson
+my own system taught me in 10.3: plausible, well-formatted, fully-explained output can still
+be wrong, whether it comes from my recommender or from the assistant that helped me build it.
+Verification has to be mechanical, not visual.

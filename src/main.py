@@ -11,7 +11,13 @@ You will implement the functions in recommender.py:
 
 import textwrap
 
-from src.recommender import load_songs, recommend_songs, MODES, BALANCED
+from src.recommender import (
+    load_songs,
+    recommend_songs,
+    MODES,
+    BALANCED,
+    calculate_confidence_score,
+)
 
 # Switch the ranking strategy here. Options come from recommender.MODES:
 # "Balanced", "Genre-First", "Mood-First", "Energy-Focused".
@@ -101,11 +107,14 @@ def print_recommendations(name: str, user_prefs: dict, songs: list, k: int = 5,
     print(header)
     print("=" * len(header))
 
+    recommendations = recommend_songs(user_prefs, songs, k=k, mode=mode, diversity=diversity)
+    confidence = calculate_confidence_score(recommendations)
+    print(f"Reliability confidence score: {confidence:.2f}")
+
     # Each recommendation is (song, score, reasons) — see recommend_songs().
     rows = [
         (rank, song["title"], song["artist"], score, reasons)
-        for rank, (song, score, reasons) in enumerate(
-            recommend_songs(user_prefs, songs, k=k, mode=mode, diversity=diversity), start=1)
+        for rank, (song, score, reasons) in enumerate(recommendations, start=1)
     ]
     print(render_table(rows))
 

@@ -1,0 +1,113 @@
+flowchart TD
+
+    %% Music Recommender Reliability Demo - system architecture.
+    %% Verified against src/main.py, src/recommender.py, tests/test_recommender.py.
+    %% Render with https://mermaid.live or the VS Code Mermaid preview.
+    %% This system is a deterministic, rule-based scorer: there is no LLM and no
+    %% vector store, so the [bracketed] tags name the job each real function does.
+
+    %% ============ 1. INPUT ============
+    subgraph IN["1. INPUT"]
+        CSV[("data/songs.csv<br/>17 songs x 15 fields")]
+        PROF["USER_PROFILES<br/>4 taste profiles<br/>src/main.py"]
+        MODE["SCORING_MODE + MODES<br/>Balanced / Genre-First /<br/>Mood-First / Energy-Focused<br/>[Strategy config]"]
+    end
+
+    %% ============ 2. PROCESS ============
+    subgraph CORE["2. PROCESS - src/recommender.py"]
+        LOAD["load_songs()<br/>[Retriever] CSV rows to typed dicts"]
+        FUNC["recommend_songs()<br/>dict path, called by src/main.py"]
+        OOP["Recommender.recommend()<br/>object path, exercised by tests"]
+        GUARD{"validate_user_profile()<br/>[Guardrail]<br/>target energy must be 0.0-1.0"}
+        ERR["raise RecommendationGuardrailError<br/>run stops, nothing is ranked"]
+        SCORE["score_song() / _score_song()<br/>both call _score()<br/>[Scoring Agent] weighted rules: genre,<br/>mood, energy, acoustic, decade, tags,<br/>language, popularity, explicit penalty"]
+        REASONS["reasons[] per song<br/>[Explainability trace]<br/>one line per point awarded"]
+        SORT["sort by score, descending<br/>[Ranker]"]
+        DIV["_diversified_order()<br/>[Fairness re-ranker] optional:<br/>repeat artist -1.5, repeat genre -0.75"]
+        TOPK["final top-k:<br/>song + score + reasons"]
+    end
+
+    %% ============ 3. EVALUATE AND OUTPUT ============
+    subgraph OUT["3. EVALUATE + OUTPUT - tables to stdout, trace to recommender.log"]
+        CONF["calculate_confidence_score()<br/>[Evaluator] mean top-k score / 5.0,<br/>capped at 1.0"]
+        SCORELINE["printed: Reliability confidence<br/>score 0.00-1.00"]
+        TABLE["render_table() in src/main.py<br/>rank | title | artist | score | reasons"]
+        CMP["compare_modes() / compare_diversity()<br/>side-by-side A/B blocks"]
+        LOG["logging to recommender.log<br/>INFO: every guardrail pass<br/>ERROR: every rejection + its reason<br/>console shows WARNING and above only"]
+    end
+
+    %% ============ 4. CHECKING THE RESULTS ============
+    subgraph CHECK["4. CHECKING THE RESULTS - testing + human judgement"]
+        TEST["tests/test_recommender.py<br/>[Automated tester] 44 cases:<br/>ranking, explanations, guardrails,<br/>CSV parsing, scoring math, confidence<br/>44 passed"]
+        REVIEW["HUMAN REVIEW<br/>read reasons[] and judge each rank<br/>against what that listener would want"]
+        EVAL["src/evaluate.py<br/>[Reliability harness] those judgements<br/>re-run as 16 machine criteria<br/>-> markdown table + JSON<br/>15 pass, 1 fail"]
+        BIAS["KNOWN FAIL = REAL LIMITATION<br/>energy spread 0.40 at target 0.5<br/>vs 0.62 at target 0.9, so a moderate<br/>listener's energy preference is ignored"]
+        DOCS["evaluation.md - results tables<br/>model_card.md - bias + limitations<br/>ai_interactions.md - manual checks"]
+        TUNE["HUMAN DECISION<br/>retune the weights, penalties or mode<br/>in src/recommender.py, then re-run<br/>[feedback loop back to 1. INPUT]"]
+    end
+
+    %% ---- input into the two request paths ----
+    CSV --> LOAD
+    LOAD --> FUNC
+    PROF --> FUNC
+    MODE --> FUNC
+    MODE --> OOP
+
+    %% ---- guardrail gate: BOTH paths go through it ----
+    OOP --> GUARD
+    FUNC --> GUARD
+    GUARD -->|"invalid profile"| ERR
+    GUARD -->|"valid profile"| SCORE
+    ERR -.->|"logged at ERROR"| LOG
+
+    %% ---- score, rank, re-rank ----
+    SCORE --> REASONS
+    SCORE --> SORT
+    SORT -->|"diversity=False"| TOPK
+    SORT -->|"diversity=True"| DIV
+    DIV --> TOPK
+    REASONS --> TOPK
+
+    %% ---- evaluate then present ----
+    TOPK --> CONF
+    TOPK --> TABLE
+    CONF --> SCORELINE
+    TABLE --> CMP
+    GUARD -.-> LOG
+
+    %% ---- automated checking: which components the tests cover ----
+    OOP -.->|"covered by tests"| TEST
+    FUNC -.->|"covered by tests"| TEST
+    GUARD -.->|"covered by tests"| TEST
+    LOAD -.->|"covered by tests"| TEST
+    DIV -.->|"covered by tests"| TEST
+    CONF -.->|"covered by tests"| TEST
+
+    %% ---- human checking, then encoded as re-runnable criteria ----
+    TABLE --> REVIEW
+    SCORELINE --> REVIEW
+    REASONS -.->|"audit surface"| REVIEW
+    REVIEW -->|"judgements written down as checks"| EVAL
+    EVAL --> BIAS
+    TEST --> DOCS
+    EVAL --> DOCS
+    BIAS --> DOCS
+    DOCS --> TUNE
+
+    %% ============ styling ============
+    classDef input fill:#e8f0fe,stroke:#3b6ea5,stroke-width:1px,color:#10243e
+    classDef process fill:#eef7ee,stroke:#4a7c4a,stroke-width:1px,color:#14301a
+    classDef control fill:#fff4e5,stroke:#b3730c,stroke-width:1px,color:#3d2600
+    classDef evaluate fill:#f3ecfb,stroke:#6b46a8,stroke-width:1px,color:#26123f
+    classDef output fill:#f4f5f7,stroke:#6b7280,stroke-width:1px,color:#1f2328
+    classDef human fill:#fdeaea,stroke:#b3413f,stroke-width:1px,color:#3d1211
+    classDef alert fill:#ffe0e0,stroke:#c0392b,stroke-width:2px,color:#3d1211
+
+    class CSV,PROF,MODE input
+    class LOAD,FUNC,OOP,SCORE,REASONS,SORT,TOPK process
+    class GUARD,ERR,DIV control
+    class CONF evaluate
+    class SCORELINE,TABLE,CMP,LOG output
+    class TEST,REVIEW,DOCS,TUNE human
+    class EVAL evaluate
+    class BIAS alert
